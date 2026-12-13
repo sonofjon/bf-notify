@@ -1,0 +1,13 @@
+services:
+  bf-notify:
+    build: .
+    image: bf-notify:local
+    container_name: bf-notify
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      # Edit config.json on the host and restart; no rebuild needed.
+      - ./config.json:/app/config.json:ro
+      # seen_*.json files are kept here between restarts.
+      - ./state:/state

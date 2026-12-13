@@ -4,9 +4,10 @@ A simple Python watcher that checks
 [Bostadsförmedlingen](https://bostad.stockholm.se) for new apartments
 matching your criteria and emails you a daily summary.
 
-The application can be run manually on a local machine, or, automatically
-using GitHub Actions. It then runs once per day, maintaining state in a flat
-JSON-file, so you only get notified once per listing.
+The application can be run manually on a local machine, automatically
+using GitHub Actions (once per day), or continuously in a Docker container.
+It maintains state in flat JSON files, so you only get notified once per
+listing.
 
 ## Table of Contents
 
@@ -16,7 +17,8 @@ JSON-file, so you only get notified once per listing.
 4. [Configuration](#configuration)
 5. [Usage](#usage)
 6. [GitHub Actions](#github-actions)
-7. [Custom Filters](#custom-filters)
+7. [Docker](#docker)
+8. [Custom Filters](#custom-filters)
 
 ## Features
 
@@ -24,13 +26,16 @@ JSON-file, so you only get notified once per listing.
 - Supports multiple independent queries with different filter criteria.
 - Filters by municipality, district, apartment type, size, room count, and rent.
 - Include or exclude specific municipalities, districts, and apartment types.
-- Tracks seen apartment IDs per query in `seen_*.json` files.
+- Includes grouped new-build listings, which only have rent/size ranges.
+- Tracks seen listings per query in `seen_*.json` files; a re-advertised
+  apartment triggers a new notification.
 - Sends separate email per query with matching apartments.
-- Scheduled daily (08:00 UTC) with GitHub Actions (optional).
+- Scheduled daily (08:00 UTC) with GitHub Actions, or every N minutes with
+  `--interval` / Docker (optional).
 
 ## Prerequisites
 
-- Python 3.7+
+- Python 3.8+
 - An SMTP account that supports TLS (e.g. Gmail with App password)
 - A GitHub account and a repository to host this code.
 
@@ -64,6 +69,16 @@ export EMAIL_FROM=alerts@example.com
 export EMAIL_TO=you@example.com
 ```
 
+Optional variables:
+
+- `SMTP_SECURITY`: `starttls` (default), `ssl` (implicit TLS, implied by
+  port 465) or `none`.
+- `BF_NOTIFY_CONFIG`: path to the config file (default: `config.json` next
+  to `run.py`).
+- `BF_NOTIFY_STATE_DIR`: directory for `seen_*.json` (default: the
+  directory of `run.py`).
+- `BF_NOTIFY_INTERVAL_MINUTES`: same as `--interval`.
+
 ## Usage
 
 Run the apartment watcher:
@@ -71,6 +86,20 @@ Run the apartment watcher:
 ```bash
 python run.py
 ```
+
+Or keep it running and check every hour:
+
+```bash
+python run.py --interval 60
+```
+
+On the first run for a query, existing matches are recorded without sending
+an email, so you are only notified about listings that appear after that.
+Set `"notify_existing_on_first_run": true` in `config.json` to get the
+current matches too.
+
+If sending an email fails, that query's listings are not marked as seen and
+are retried on the next run; the other queries still run.
 
 ## GitHub Actions
 
@@ -93,6 +122,22 @@ To trigger it manually:
 2. Click **Run workflow**
 
 The workflow runs automatically at 08:00 UTC every day.
+
+Note that in a public repository, `config.json` and the `seen_*.json` files
+are public too.
+
+## Docker
+
+```bash
+cp .env.example .env     # fill in the SMTP settings
+chmod 600 .env
+docker compose up -d --build
+docker compose logs -f
+```
+
+The container checks every 60 minutes (`BF_NOTIFY_INTERVAL_MINUTES`).
+`config.json` is mounted from the host, so edit it and run
+`docker compose restart`. State is kept in `./state`.
 
 ## Custom Filters
 
@@ -155,12 +200,18 @@ its own tracking and sends a separate email.
 **`skip_incomplete`**
 - Whether to skip apartments with missing data (size, rent, etc.)
 - Set to `false` to include apartments even if they have missing fields
-- Note: About 10% of apartments have missing size/rent data
+- Grouped new-build listings have no exact size/rent, only a range
+  (lowest/highest); the range is used for filtering and is not counted as
+  missing. A range matches if it overlaps your limits.
+
+**`notify_existing_on_first_run`**
+- Default `false`: the first run only records current matches
+- Set to `true` to be emailed all current matches on the first run
 
 **Per-Query Settings**
 
 **`id`**
-- Unique numeric identifier for the query
+- Unique identifier for the query (also used in the `seen_<id>.json` name)
 
 **`name`**
 - Human-readable query name
@@ -203,17 +254,29 @@ its own tracking and sends a separate email.
 
 **Apartment types**
 
-The following types are available (mutually exclusive):
+Types are flags on each listing and are **not** mutually exclusive: a
+listing can have several (e.g. both `Vanlig` and `BostadSnabbt`) or none of
+the common ones (e.g. only `Hyresradhus`). `include_types` matches if any
+listed flag is set; `exclude_types` drops the listing if any listed flag is
+set. Unknown type names are rejected.
+
 - `Vanlig` - Regular apartments (most common)
-- `Student` - Student housing
-- `Ungdom` - Youth housing
+- `Student`, `Studentlagenhet`, `Studentkorridor` - Student housing
+- `Ungdom`, `KompisUngdom` - Youth housing
 - `Senior` - Senior housing
 - `Korttid` - Short-term rentals
-- `BostadSnabbt` - Fast housing program
+- `BostadSnabbt`, `Bostadssnabben` - Fast housing program
+- `Hyresradhus` - Rental terraced houses
+- `Kollektivbostad` - Co-housing
+- `Familjelagenhet` - Family apartments
+- `Nyproduktion` - New builds
+- `Balkong`, `Hiss` - Has balcony / elevator
 
 ### Important Notes
 
-- Use `null` to disable any filter or limit (matches all values)
+- Use `null` (or leave the field out) to disable any filter or limit
+- Municipality and district names are matched case-insensitively; names not
+  found in any current listing are reported as a warning (typo?)
 - Each query ID must be unique
 - For municipalities, districts, and types: only one of the include or exclude variants can be non-null in each query
 - To add a new query, use the next available `id` number
